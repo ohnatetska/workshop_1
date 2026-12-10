@@ -62,20 +62,22 @@ LeoHR.Server/
 │   │   ├── PromotionsController.cs
 │   │   ├── IPromotionsService.cs
 │   │   ├── PromotionsService.cs
-│   │   └── Dto/
-│   │       └── PromotionDto.cs
-│   ├── Employees/
-│   ├── Onboarding/
-│   ├── EmailTemplates/
-│   └── AppSettings/               ← Same pattern, even for cross-cutting features
+│   │   ├── PromotionDto.cs        ← DTOs sit next to the service, or in a Dto/ folder
+│   │   └── Internal/              ← helpers private to the slice
+│   ├── Activities/, AppSettings/, EmailTemplates/, EmployeeActivities/, Employees/, FeatureFlags/,
+│   ├── KnowledgeEvaluations/, Notifications/, PromotionCriteria/
+│   └── OnboardingFlows/, OnboardingSettings/, OnboardingTemplates/, OnboardingTypes/
 ├── Shared/                        ← Everything cross-feature (behavior AND passive types)
-│   ├── Data/                      ← LeoHrDbContext, TimeTrackingDbContext
-│   ├── Employees/                 ← IEmployeeApiClient, IEmployeeLookup (Employee API)
-│   ├── EmployeeActivities/        ← IPromotionActivities (a write the EmployeeActivities slice owns)
-│   ├── Email/                     ← IEmailSender + impl
-│   ├── Auth/                      ← auth helpers
-│   └── Dto/                       ← cross-slice passive DTOs (e.g. EmployeeRef)
-├── Models/Entities/               ← EF Core entities (shared)
+│   ├── Data/                      ← LeoHrDbContext
+│   ├── Employees/                 ← IEmployeeApiClient, IEmployeeLookup, EmployeeRef (Employee API)
+│   ├── EmployeeActivities/, Onboarding/, Promotions/, PromotionCriteria/
+│   │                              ← owner-write interfaces, e.g. IPromotionActivities
+│   ├── Email/                     ← IEmailService, ISmtpHttpClient, template catalog
+│   ├── Extensions/                ← Authentication/ (policies, claims), ResultExtensions
+│   ├── Results/                   ← FluentResults error types
+│   ├── Models/                    ← Filter/ (BaseFilterModel, PagedResult), auth config types
+│   └── FeatureFlags/, Attributes/, EditMode.cs
+├── Models/Entities/               ← EF Core entities (shared), under Base/ and LeoHr/
 ├── Migrations/
 ├── Program.cs
 └── appsettings.json
@@ -95,10 +97,10 @@ At our size it adds ceremony without value. Everything that isn't a feature slic
 | Business logic for a feature | `Features/<Feature>/<Feature>Service.cs` (add methods as use cases grow) |
 | Feature-specific DTOs | `Features/<Feature>/Dto/` |
 | EF entity | `Models/Entities/` |
-| DbContext, auth, email, caching | `Shared/<Concern>/` |
+| DbContext, auth, email, the Employee API client | `Shared/<Concern>/` |
 | Reading another slice's data | A query on `LeoHrDbContext` in your own service — no interface |
 | A write another slice owns, or a business rule 2+ slices reuse | `Shared/<Concern>/I<Name>.cs`, implemented by a dedicated `<Purpose>Service` in the owning slice — never its main `<Feature>Service` |
-| DTO used by 2+ slices | `Shared/Dto/` |
+| DTO used by 2+ slices | `Shared/<Concern>/` (e.g. `Shared/Employees/EmployeeRef.cs`) |
 
 ---
 
@@ -106,51 +108,54 @@ At our size it adds ceremony without value. Everything that isn't a feature slic
 
 ### `Features/Promotions/IPromotionsService.cs`
 
+Services return `Result` / `Result<T>` (FluentResults); a list is a `PagedResult<T>`.
+
 ```csharp
 public interface IPromotionsService
 {
-    Task<List<PromotionDto>> GetAllAsync();
-    Task<PromotionDto> CreateAsync(CreatePromotionRequest request);
-    Task<PromotionDetailDto?> GetDetailAsync(int id);
-    Task<bool> ToggleStepAsync(int stepId, bool isDone);
+    Task<Result<PagedResult<PromotionDto>>> GetAll(ClaimsPrincipal user, PromotionFilterModel? filter = null);
+    Task<Result<PromotionDto>> Create(CreatePromotionRequest request, ClaimsPrincipal user);
+    Task<Result<PromotionDetailDto>> GetDetailByPromotionId(int id, ClaimsPrincipal user);
+    Task<Result> Update(int promotionId, UpdatePromotionRequest request);
 }
 ```
 
 ### `Features/Promotions/PromotionsService.cs`
 
 ```csharp
-public class PromotionsService(LeoHrDbContext db, IEmployeeLookup employeeLookup)
-    : IPromotionsService
+public class PromotionsService(LeoHrDbContext db, IEmployeeLookup employeeLookup) : IPromotionsService
 {
-    public async Task<List<PromotionDto>> GetAllAsync()
+    public async Task<Result<PromotionDetailDto>> GetDetailByPromotionId(int id, ClaimsPrincipal user)
     {
-        return await db.Promotions
-            .Select(p => new PromotionDto(p.Id, p.FromRole, p.ToRole))
-            .ToListAsync();
-    }
+        PromotionEntity? promotion = await db.Promotions.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
+        if (promotion is null) return Result.Fail(new NotFoundError("Promotion", id));
 
-    public async Task<PromotionDto> CreateAsync(CreatePromotionRequest req)
-    {
-        var p = new Promotion { EmployeeId = req.EmployeeId, FromRole = req.FromRole, ToRole = req.ToRole };
-        db.Promotions.Add(p);
-        await db.SaveChangesAsync();
-        return new PromotionDto(p.Id, p.FromRole, p.ToRole);
+        return Result.Ok(await MapDetail(promotion));
     }
 
     // ... more methods as new use cases appear
 }
 ```
 
-### `Features/Promotions/Dto/PromotionDto.cs`
+### DTOs: `Features/Promotions/PromotionDto.cs`
 
 ```csharp
-public record PromotionDto(int Id, string FromRole, string ToRole);
+public record PromotionDto(
+    int Id,
+    string EmployeeId,
+    string FirstName,
+    string LastName,
+    string FromRole,
+    string ToRole,
+    PromotionStatus Status
+    /* ... */);
 
-public record CreatePromotionRequest(
-    [Required] string EmployeeId,
-    [Required, MaxLength(50)] string FromRole,
-    [Required, MaxLength(50)] string ToRole);
+public record UpdatePromotionRequest(
+    [Required, MaxLength(100)] string PromotionHolderId,
+    [Required, MaxLength(200)] string ToRole);
 ```
+
+Every date in a response is a UTC `DateTime`. Request records carry `DataAnnotations`; list endpoints take a filter model derived from `BaseFilterModel`.
 
 ---
 
@@ -159,23 +164,27 @@ public record CreatePromotionRequest(
 ```csharp
 [ApiController]
 [Route("api/[controller]")]
-public class PromotionsController(IPromotionsService service) : ControllerBase
+[Authorize]
+public class PromotionsController(IPromotionsService promotionsService) : ControllerBase
 {
     [HttpGet]
-    public Task<List<PromotionDto>> GetAll() => service.GetAllAsync();
-
-    [HttpPost]
-    public Task<PromotionDto> Create([FromBody] CreatePromotionRequest req) =>
-        service.CreateAsync(req);
+    public async Task<ActionResult<PagedResult<PromotionDto>>> GetAll([FromQuery] PromotionFilterModel filter)
+    {
+        Result<PagedResult<PromotionDto>> result = await promotionsService.GetAll(User, filter);
+        return result.ToActionResult();
+    }
 
     [HttpGet("{id:int}")]
-    public async Task<IActionResult> GetDetail(int id)
+    public async Task<ActionResult<PromotionDetailDto>> GetDetail(int id)
     {
-        var detail = await service.GetDetailAsync(id);
-        return detail is null ? NotFound() : Ok(detail);
+        Result<PromotionDetailDto> result = await promotionsService.GetDetailByPromotionId(id, User);
+        return result.ToActionResult();
     }
 }
 ```
+
+`ToActionResult()` (in `Shared/Extensions/ResultExtensions.cs`) maps the result to HTTP: `NotFoundError` → 404,
+`ForbiddenError` → 403, `DuplicateResourceError` → 409, `ServiceUnavailableError` → 503, anything else that fails → 400.
 
 Rules:
 - One controller action per use case.
@@ -191,12 +200,13 @@ In `Program.cs`:
 ```csharp
 builder.Services.AddScoped<IPromotionsService, PromotionsService>();
 builder.Services.AddScoped<IEmployeesService, EmployeesService>();
-builder.Services.AddScoped<IOnboardingService, OnboardingService>();
+builder.Services.AddScoped<IOnboardingFlowsService, OnboardingFlowsService>();
 // one line per feature service
 
 builder.Services.AddScoped<IPromotionActivities, PromotionActivitiesService>();
-builder.Services.AddScoped<IEmailSender, EmailSender>();
 ```
+
+Email is registered by `AddScoped<IEmailService, EmailService>()` in `Shared/Email/EmailSendingExtension.cs`.
 
 ---
 
@@ -262,8 +272,8 @@ depending on the owner's whole slice, and it also rules out DI cycles between sl
 ### Example: passive shared DTO
 
 ```csharp
-// Shared/Dto/EmployeeRef.cs
-public record EmployeeRef(string Id, string FirstName, string LastName);
+// Shared/Employees/EmployeeRef.cs
+public record EmployeeRef(string Id, string FirstName, string LastName, string Email, string? ManagerId, string? HrManagerId /* ... */);
 ```
 
 No behavior, no DI, just a shape reused by multiple slices.
@@ -288,36 +298,40 @@ Suppose you need `POST /api/promotions/{id}/approve`.
 
 1. **Add method to interface** `Features/Promotions/IPromotionsService.cs`:
     ```csharp
-    Task<bool> ApproveAsync(int id, string approverComment);
+    Task<Result> Approve(int id, string approverComment);
     ```
 2. **Implement** in `PromotionsService.cs`:
     ```csharp
-    public async Task<bool> ApproveAsync(int id, string approverComment)
+    public async Task<Result> Approve(int id, string approverComment)
     {
-        var p = await db.Promotions.FindAsync(id);
-        if (p is null) return false;
+        PromotionEntity? p = await db.Promotions.FindAsync(id);
+        if (p is null) return Result.Fail(new NotFoundError("Promotion", id));
+
         p.Approve(approverComment);
         await db.SaveChangesAsync();
-        return true;
+        return Result.Ok();
     }
     ```
 3. **Add controller action** in `PromotionsController.cs`:
     ```csharp
     [HttpPost("{id:int}/approve")]
-    public async Task<IActionResult> Approve(int id, [FromBody] ApprovePromotionRequest req)
+    public async Task<ActionResult> Approve(int id, [FromBody] ApprovePromotionRequest req)
     {
-        var ok = await service.ApproveAsync(id, req.Comment);
-        return ok ? NoContent() : NotFound();
+        Result result = await promotionsService.Approve(id, req.Comment);
+        return result.ToActionResult();
     }
     ```
-4. **Add the request DTO** in `Features/Promotions/Dto/`:
+4. **Add the request DTO** next to it (or in `Dto/`):
     ```csharp
     public record ApprovePromotionRequest([Required] string Comment);
     ```
+5. **Run** and test. No DI changes needed — the service is already registered.
 
 ---
 
-## Adding a new Technology track (e.g. Php, Ruby)
+---
+
+## Adding a new Technology track (e.g. Go)
 
 Technology is stored as a string-converted enum (`HasConversion<string>()`), so **no DB migration is needed** when adding a new value.
 
@@ -328,7 +342,13 @@ Technology is stored as a string-converted enum (`HasConversion<string>()`), so 
 public enum Technology
 {
     Dotnet,
-    Php,   // ← add here
+    WebUi,
+    Ruby,
+    Flutter,
+    Php,
+    Ios,
+    Android,
+    Go,   // ← add here
 }
 ```
 
@@ -337,13 +357,12 @@ public enum Technology
 `leohr.client/src/app/promotion-criteria/promotion-criteria.enums.ts` — mirror the change:
 ```typescript
 export enum Technology {
-  Dotnet = 'Dotnet',
-  Php = 'Php',   // ← add here
+  // ... existing values
+  Go = 'Go',   // ← add here
 }
 ```
 
 **That's it.** After redeploy the new technology appears automatically in the tab bar and the modal dropdown. An admin can then create criteria rows for it — no further code changes needed.
-5. **Run** and test. No DI changes needed — the service is already registered.
 
 ---
 
@@ -362,23 +381,25 @@ Auth: the `Integrations` policy (scope `leohr.integrations`). Slice: `Features/N
 ```
 
 Returns `202 Accepted` with no body. A repeated call sends a repeated email (no deduplication). It fails with
-`404` for an unknown employee, and with `400` when a required parameter is missing or longer than 4000 characters.
-If the email can't be sent (the template is missing, or SMTP is down) it returns `400` with a generic message and logs an error.
+`404` for an unknown or inactive employee, and with `400` when a required parameter is missing or longer than 4000 characters.
+If the email can't be sent (the template is missing, or SMTP rejects it) it returns `400` with a generic message and logs an error;
+if the mail server is unreachable it returns `503`.
 
 Supported `eventType` values (also visible in the OpenAPI document):
 
-| `eventType` | Email | Recipients | `parameters` |
-|---|---|---|---|
-| `EnglishLevelChanged` with `parameters` | `english_level_changed` (HTML) | To: the employee, CC: their HR manager | `currentLevel` (required), `previousLevel`, `strengths`, `improvementAreas` |
-| `EnglishLevelChanged` without `parameters` | `employee_event` | The employee's HR manager | — |
-| `EnglishGroupAssigned` | `english_group_assigned` (HTML) | The employee only | `groupName`, `schedule`, `sessionsPerWeek` (all required) |
+| `eventType` | Email | `parameters` |
+|---|---|---|
+| `EnglishLevelChanged` | `english_level_changed` (HTML) | `currentLevel` (required), `previousLevel`, `strengths`, `improvementAreas`, `teacherId` |
+| `EnglishGroupAssigned` | `english_group_assigned` (HTML) | `groupName`, `schedule`, `sessionsPerWeek` (all required), `teacherId` |
 
-- `{employeeName}` comes from the Employee API, not from the caller. Every parameter value is HTML-encoded.
+- Who gets the email (To / CC) is set per template by HR, from the roles the template allows (employee, HR manager, project manager, English teacher, …).
+  `{employeeName}` comes from the Employee API, not from the caller. Every parameter value is HTML-encoded.
+- `teacherId` (an Employee API id) is optional. A known teacher becomes the sender and the `EnglishTeacher` recipient and fills `{teacherName}`
+  in the group email (`TBD` otherwise); an unknown one is logged as a warning.
 - `strengths` and `improvementAreas` are lists, one item per line (`\n`); LeoHR renders each as a `<ul>`. An empty level shows as `-`.
-- When the HR manager of an `EnglishLevelChanged` employee is missing, has no email, or matches several active employees
-  by name, the email goes to the employee without CC and a warning is logged.
-- The generic `employee_event` email (parameters `{employeeName}`, `{eventType}`, `{eventDescription}`) fails with `400`
-  when the employee has no HR manager, the HR manager's email isn't found, or the name matches several active employees.
+- A manager role (HR manager, project manager) is resolved by the Employee API id on the employee. If that id is missing, or the person has left, the role is skipped with a warning;
+  if no To recipient is left, the send fails with `400`.
+- Any other event type would use the generic `employee_event` email (parameters `{employeeName}`, `{eventType}`, `{eventDescription}`). Today `EmployeeEventType` has only the two English values.
 
 All templates live in `email_templates` and HR can edit them. To add an event type, add a value to `EmployeeEventType` and
 a row to the table above; it uses the generic `employee_event` email unless `NotificationsService` gives it its own.
@@ -390,9 +411,9 @@ a row to the table above; it uses the generic `employee_event` email unless `Not
 Suppose we add **Vacations**.
 
 1. Create `Features/Vacations/`.
-2. Add entity `Models/Entities/Vacation.cs`.
+2. Add entity `Models/Entities/LeoHr/VacationEntity.cs` (inherit `BaseAuditableEntity` if it needs audit fields).
 3. Register `DbSet<Vacation>` in `LeoHrDbContext` (shared DbContext — fine).
-4. Create and apply EF migration.
+4. Create an EF migration (`dotnet ef migrations add <Name> --project LeoHR.Server`); it is applied on startup.
 5. Add the slice files:
    - `Features/Vacations/IVacationsService.cs`
    - `Features/Vacations/VacationsService.cs`
@@ -428,9 +449,12 @@ If/when validation becomes too complex for attributes, we'll consider FluentVali
 
 ## 11. Error handling
 
-- Throw domain-meaningful exceptions (`NotFoundException`, `FeatureDisabledException`, etc.).
-- A global exception middleware (in `Shared/`) translates them to proper HTTP responses.
-- Services return plain result types or `bool` for found/not-found flags — controllers decide the HTTP shape.
+- Services return `Result` / `Result<T>` (FluentResults) and **don't throw** for expected failures. They fail with a typed error:
+  `NotFoundError`, `ForbiddenError`, `DuplicateResourceError`, `ServiceUnavailableError`, or `BusinessRuleError` for any other broken rule.
+- Controllers call `.ToActionResult()` (`Shared/Extensions/ResultExtensions.cs`), which turns the first error into the HTTP status:
+  404, 403, 409, 503, or 400 for everything else. The body carries an error code (e.g. `DUPLICATE_RESOURCE`).
+- Use `DuplicateResourceError` for every duplicate, on every endpoint, so the same problem always answers 409.
+- Throw only for a broken internal invariant, never for something a caller can cause.
 
 ---
 
@@ -461,13 +485,13 @@ Duplicate it — a query stays in each slice that runs it. Only a business rule 
 No. Read its tables directly from `LeoHrDbContext`; for a write, call the `Shared/` interface the owning slice implements on a dedicated `<Purpose>Service` (section 7). An interface forwarded to the owner's main service still counts as calling it.
 
 **Q: Where do DTOs returned to the frontend go?**
-In `Features/<Feature>/Dto/`. If the same DTO is returned by many slices, move it to `Shared/Dto/`.
+In `Features/<Feature>/Dto/`. If the same DTO is returned by many slices, move it to `Shared/<Concern>/`.
 
 **Q: Do I still need the top-level `Services/` folder?**
 No. Existing services are being migrated into slices. Don't add new ones there.
 
 **Q: Do I still need `Models/Dto/`?**
-No for slice-specific DTOs — those live in the slice's `Dto/` folder. Yes only if a DTO is genuinely cross-slice; prefer `Shared/Dto/` in that case.
+No for slice-specific DTOs — those live in the slice's `Dto/` folder. Yes only if a DTO is genuinely cross-slice; put it in `Shared/<Concern>/` in that case.
 
 **Q: When do we split `Shared/` into `Infrastructure/` + `Shared/`?**
 When `Shared/` passes ~15–20 files and the "external adapters vs. passive types" distinction starts mattering. Not yet.

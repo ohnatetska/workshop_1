@@ -25,8 +25,9 @@ cd LeoHR.Server && dotnet run --launch-profile Test    # backend on https://loca
 cd leohr.client && npm start                            # frontend on https://localhost:5002
 ```
 
-The Angular dev server proxies `/api` to the backend, `/connect/*` to the identity server, and `/v1` to
-TimeTracking (`src/proxy.conf.js`). Run alone (no backend env vars) it proxies `/api` to the deployed test API.
+The Angular dev server (`src/proxy.conf.js`) proxies `/api` to the local backend when the `ASPNETCORE_*` env vars are set
+(Visual Studio sets them), and the OIDC token/userinfo/revocation/JWKS `/connect/*` paths to the test identity server.
+Run alone (no backend env vars) it proxies `/api` to the deployed test API (`https://test.leohr.leobit.co`).
 
 ### Backend (`LeoHR.Server/`)
 
@@ -36,8 +37,8 @@ dotnet format LeoHR.Server/LeoHR.Server.csproj --verify-no-changes --severity wa
 dotnet ef migrations add <Name> --project LeoHR.Server                               # EF is design-time via LeoHrDbContextFactory
 ```
 
-Migrations are applied automatically on startup (`db.Database.MigrateAsync()` in `Program.cs`), which also
-seeds reference data via `LeoHrSeeder`. `<TreatWarningsAsErrors>`-style analysis is on
+Migrations are applied automatically on startup (`db.Database.MigrateAsync()` in `Program.cs`); reference data is
+seeded inside migrations (rule 9). `<TreatWarningsAsErrors>`-style analysis is on
 (`CodeAnalysisTreatWarningsAsErrors`, `EnforceCodeStyleInBuild`) — a warning fails the build.
 
 ### Frontend (`leohr.client/`)
@@ -47,21 +48,23 @@ npm install                       # CI uses: npm ci --legacy-peer-deps
 npm run lint                      # angular-eslint; template prefer-control-flow is an ERROR
 npm run format:check              # prettier (npm run format to fix)
 npm run build                     # prod build; add -- --configuration=test for the Test build
-npm test                          # Angular @angular/build:unit-test runner — NOTE: there are currently no *.spec.ts files
+npm test                          # Angular @angular/build:unit-test runner (a few *.spec.ts files, all under promotions/)
 ```
 
 A husky `pre-commit` hook runs `lint-staged` (prettier + `eslint --fix` on staged files).
 
-There is no backend test project. There are no frontend tests yet.
+Backend integration tests live in `LeoHR.Server.IntegrationTests` (`dotnet test LeoHR.Server.IntegrationTests`); they
+start Postgres via Testcontainers, or use the database in `LEOHR_TEST_CONNECTION_STRING` when set (CI does). End-to-end
+Playwright tests are in `e2e/` (`npm test` there; see `e2e/README.md`). Frontend unit tests are few.
 
 ## Big-picture architecture
 
-### Two databases, one read-only
+### Two data sources, one read-only
 
-| Context | DB | Access |
+| Source | What | Access |
 |---|---|---|
 | `LeoHrDbContext` | PostgreSQL (local Docker in dev) | read/write, `UseSnakeCaseNamingConvention`, EF migrations |
-| `TimeTrackingDbContext` | external SQL Server (`leobit.database.windows.net`) | **read-only** — `SaveChanges` throws; `NoTracking`; source of employee/time data; needs VPN |
+| Employee API (`api.employee.leobit.co`) | HTTP API; source of employee and history data | **read-only**; `IEmployeeApiClient` (OAuth2 client credentials, cached) and `IEmployeeLookup` in `Shared/Employees/` |
 
 Enum columns use `HasConversion<string>()`, so adding a new enum value (e.g. a Technology track) needs no
 migration — see `LeoHR.Server/README.md`.
@@ -71,18 +74,22 @@ migration — see `LeoHR.Server/README.md`.
 
 ### Config & secrets
 
-`appsettings.{Environment}.json` is committed (logging, identity authority, the local LeoHR connection string).
-`secrets.{Environment}.json` is **gitignored** and holds the TimeTracking connection string; it is loaded by
-`Program.cs` and, at design time, by `LeoHrDbContextFactory`. Copy `secrets.template.json` to
-`secrets.Test.json` / `secrets.Production.json`. Environments: **Test** (local dev and the test server) and
-**Production**.
+`appsettings.{Environment}.json` is committed (logging, identity authority, Employee API URLs, CORS origins, email
+settings). `secrets.{Environment}.json` is **gitignored** and holds the LeoHR connection string
+(`ConnectionStrings:LeoHr`), the Employee API client secret and the SMTP credentials; it is loaded by `Program.cs` and,
+at design time, by `LeoHrDbContextFactory`. Copy `secrets.template.json` to `secrets.Test.json` /
+`secrets.Production.json` (the template's connection string matches `docker-compose.yml`). Environments: **Test**
+(local dev and the test server) and **Production**; a `Development` launch profile and appsettings also exist.
 
 ### Auth
 
 OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit.co`). Client uses
-`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
-`Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
-actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Policies are in
+`Shared/Extensions/Authentication/Policies.cs`: `Default` (the default and fallback policy: any signed-in user),
+`Integrations` (scope `leohr.integrations`), the `LeoHRManage` claim policies `ManageRead` / `Manage` (write) /
+`ManageAdmin` (read+write), and the `LeoHROnboarding` claim policies `OnboardingTasks` / `OnboardingWrite` /
+`OnboardingAdmin`. Controllers are `[Authorize]` or carry a policy at class level; stricter actions add
+`[Authorize(Policy = nameof(Policies.Manage))]` and the like.
 
 ### Backend — Vertical Slice Architecture
 
@@ -97,7 +104,7 @@ and `LeoHR.Server/README.md`.
 ### Frontend structure
 
 - **NgModule-based**, not standalone (`angular.json` schematics set `standalone: false`; components declare
-  `standalone: false` explicitly). This overrides the "standalone always" guidance in the
+  `standalone: false` explicitly; a few components under `shared/` and `employees/` are `standalone: true`). This overrides the "standalone always" guidance in the
   `angular21-best-practices` skill — do **not** convert this project to standalone components.
 - Feature folders under `src/app/<feature>/` with `components/`, `services/`, `models/`, and a
   `<feature>.module.ts` + `<feature>-routing.module.ts`. App-wide singletons in `src/app/core/`
