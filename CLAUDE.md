@@ -80,9 +80,11 @@ migration — see `LeoHR.Server/README.md`.
 ### Auth
 
 OIDC against Leobit IdentityServer (`test.identity.leobit.co` / `identity.leobit.co`). Client uses
-`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Two authorization policies:
-`Policies.Default` (the default policy) and `Policies.Manage`. Controllers are `[Authorize]`; manage-only
-actions add `[Authorize(Policy = nameof(Policies.Manage))]`.
+`angular-oauth2-oidc`; server uses JwtBearer (`AddLeoHRAuthentication`). Policies live in
+`Shared/Extensions/Authentication/Policies.cs`: `Default` (the default policy), `Manage*` and `Onboarding*`
+(`OnboardingTasks`, `OnboardingWrite`, `OnboardingAdmin`). Controllers are `[Authorize]`; stricter actions add
+`[Authorize(Policy = nameof(Policies.Manage))]`. A class-level and a method-level policy **both** must pass
+(e.g. `OnboardingFlowsController`: `OnboardingWrite` on the class, `OnboardingAdmin` on admin-only actions).
 
 ### Backend — Vertical Slice Architecture
 
@@ -154,5 +156,7 @@ LeoHR.Server/
 7. **Audited entities inherit `BaseAuditableEntity`**; never set its fields by hand.
 8. **Comments:** one line for a non-obvious *why*. Never describe UI behaviour.
 9. **HR-editable seed data** goes in raw SQL in a migration's `Up()`, not `HasData` (a later seed change overwrites HR's edits). `HasData` is only for read-only lists.
-10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`.
-11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Never return a bare `List<T>`.
+10. **API dates are UTC `DateTime`:** every date in a response is a `DateTime` in UTC (ISO 8601 with `Z`); the client converts it to local time for display. Don't return `DateOnly`, unless the task spec explicitly says a field is a plain calendar date (e.g. `GET /api/knowledge-evaluations/overdue`).
+    "Today" in a date comparison is HR's local date, which the server can't know (it runs in UTC): take it from the client as a required `[FromQuery, Required] DateOnly? today` instead of using `DateTime.UtcNow`.
+    A `DateOnly` entity field goes out as `date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)`.
+11. **List endpoints are paged:** take a filter model derived from `BaseFilterModel` (`PageNumber`, `PageSize`) `[FromQuery]` and return `PagedResult<T>` (`Shared/Models/Filter/`). Order deterministically (add `Id` as a tiebreaker) and page only when both `PageNumber` and `PageSize` are > 0. Never return a bare `List<T>`, unless the task spec explicitly says the list is small and bounded (e.g. `GET /api/knowledge-evaluations/overdue`).

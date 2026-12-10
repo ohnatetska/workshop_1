@@ -76,6 +76,13 @@ public record OnboardingFlowDto(
     List<OnboardingFlowTaskDto> Tasks
 );
 
+public record StartingSoonFlowDto(
+    int FlowId,
+    string FullName,
+    DateTime StartDate,
+    string? ResponsiblePersonName
+);
+
 public record CreateOnboardingFlowRequest(
     [Required][MaxLength(200)] string FullName,
     [MaxLength(200)] string? Position,

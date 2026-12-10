@@ -25,6 +25,7 @@ public class OnboardingFlowsService(
 {
     private const string ResourceName = "Onboarding flow";
     private const string TaskResourceName = OnboardingTaskQueries.TaskResourceName;
+    private const int StartingSoonWindowDays = 7;
     private const int StartDateWindowYears = 1;
     private const string StartDateOutOfRangeMessage = "Start date must be within one year of today.";
 
@@ -59,6 +60,31 @@ public class OnboardingFlowsService(
         FlowWarningContext warningContext = await data.LoadWarningContext();
         HashSet<int> tasksWithFields = await data.ResolveTaskIdsWithFields([flow]);
         return Result.Ok(OnboardingFlowMapper.MapToDto(flow, names, warningContext, types, tasksWithFields));
+    }
+
+    public async Task<PagedResult<StartingSoonFlowDto>> GetStartingSoon(StartingSoonFilterModel filter, DateOnly today)
+    {
+        DateOnly lastDay = today.AddDays(StartingSoonWindowDays);
+        IQueryable<OnboardingFlowEntity> flows = db.OnboardingFlows
+            .AsNoTracking()
+            .Where(f => f.StartDate >= today && f.StartDate <= lastDay);
+
+        int totalCount = await flows.CountAsync();
+        IQueryable<OnboardingFlowEntity> ordered = flows.OrderBy(f => f.StartDate).ThenBy(f => f.Id);
+        if (filter.PageNumber is > 0 && filter.PageSize is > 0)
+        {
+            ordered = ordered.Skip((filter.PageNumber.Value - 1) * filter.PageSize.Value).Take(filter.PageSize.Value);
+        }
+
+        List<OnboardingFlowEntity> page = await ordered.ToListAsync();
+        Dictionary<string, string> names = await data.ResolveEmployeeNames(page.Select(f => f.ResponsiblePersonId));
+        return new PagedResult<StartingSoonFlowDto>(
+            [.. page.Select(f => new StartingSoonFlowDto(
+                FlowId: f.Id,
+                FullName: f.FullName,
+                StartDate: f.StartDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                ResponsiblePersonName: names.GetValueOrDefault(f.ResponsiblePersonId)))],
+            totalCount);
     }
 
     public async Task<Result> ChangeResponsible(int id, ChangeResponsibleRequest request)
