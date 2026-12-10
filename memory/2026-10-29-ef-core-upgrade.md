@@ -1,6 +1,6 @@
 # Upgrade EF Core together with .NET
 
-2026-10-29 · dev-b · verified 2026-10-29
+2026-10-29 · dev-b · verified 2026-12-10
 
 When the .NET major version goes up, upgrade `Npgsql.EntityFrameworkCore.PostgreSQL`, `EFCore.NamingConventions` and `Microsoft.EntityFrameworkCore.Tools` to the matching major in the same change. Keep Tools on the same version as EF Core.
 

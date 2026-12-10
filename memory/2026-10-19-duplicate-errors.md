@@ -1,6 +1,6 @@
 # 409 is only for duplicates
 
-2026-10-19 · dev-b
+2026-10-19 · dev-b · verified 2026-12-10
 
 Every duplicate-resource failure returns 409 on every endpoint: `ResultExtensions.DetermineStatusCode` maps `DuplicateResourceError` to `Conflict` (body has `errorCode: DUPLICATE_RESOURCE`). Everything else that breaks a business rule is `BusinessRuleError`, which is 400.
 

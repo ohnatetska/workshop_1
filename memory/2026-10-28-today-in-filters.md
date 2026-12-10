@@ -1,6 +1,6 @@
 # "Today" in server filters comes from the browser
 
-2026-10-28 · dev-c
+2026-10-28 · dev-c · verified 2026-12-10
 
 When the server filters or counts by a date relative to today (Overdue, Due today), the client sends its local date as `today=yyyy-MM-dd`. The server uses `DateOnly.FromDateTime(DateTime.UtcNow)` only when the parameter is missing.
 
