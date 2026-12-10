@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 using FluentResults;
 
 using LeoHR.Server.Shared.Extensions;
@@ -21,6 +23,16 @@ public class KnowledgeEvaluationsController(IKnowledgeEvaluationsService service
     public async Task<ActionResult<List<KnowledgeEvaluationDto>>> GetAll()
     {
         Result<List<KnowledgeEvaluationDto>> result = await service.GetAll();
+        return result.ToActionResult();
+    }
+
+    // `today` is HR's local date; the server runs in UTC so it can't know it.
+    [HttpGet("overdue")]
+    [Authorize(Policy = nameof(Policies.Manage))]
+    public async Task<ActionResult<List<OverdueKnowledgeEvaluationDto>>> GetOverdue(
+        [FromQuery, Required] DateOnly? today)
+    {
+        Result<List<OverdueKnowledgeEvaluationDto>> result = await service.GetOverdue(today!.Value);
         return result.ToActionResult();
     }
 
