@@ -20,6 +20,9 @@ public record OnboardingTypesDto(
     List<OnboardingTypeDto> Types
 );
 
+/// <summary>StartDate is a calendar day, so it is a DateOnly rather than a UTC moment.</summary>
+public record TypeFlowDto(int FlowId, string FullName, DateOnly StartDate);
+
 public record SetTypeArchivedRequest(bool IsArchived);
 
 public record TypeTemplateSelectionDto(int TemplateId, bool IsEnabled);
